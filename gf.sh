@@ -15,6 +15,11 @@
 #      木马服务器时直接断掉，既保护她也保护出口 IP
 #   5. 她的 DNS 走 AdGuard 过滤解析（拦恶意域名），机主仍走 1.1.1.1
 #
+# 机主本人同样加防护（2026-12-01 用户确认，他也要挡 BT）：
+#   BT 协议、25/挖矿端口、恶意/钓鱼域名集（仅链式线，REALITY 线只加
+#   BT+端口）；不挡任何 AI 站，DNS 保持 1.1.1.1 不过滤。全部改动都在
+#   服务器端，机主的客户端 YAML / 链接不需要改。
+#
 # 安全设计：改配置前先备份；Xray / sing-box 校验不过自动回滚，不影响现有
 # 三条线。凭据只存服务器 /root/gf-credentials.txt（600），脚本可重复运行
 # （凭据复用、规则不叠加）。注意：以后重跑 chain.sh / hy2chain.sh 换出口后，
@@ -47,7 +52,9 @@ command -v python3 >/dev/null 2>&1 || die "没有 python3，无法安全改 JSON
 
 DEST=$(grep '^REALITY_DEST=' "$CREDS_FILE" | cut -d= -f2)
 HY2C_OBFS=$(grep '^HY2C_OBFS_PASSWORD=' "$CREDS_FILE" | cut -d= -f2)
-[ -n "$DEST" ] && [ -n "$HY2C_OBFS" ] || die "凭据文件缺 REALITY_DEST 或 HY2C_OBFS_PASSWORD。"
+UUID_REALITY=$(grep '^UUID_REALITY=' "$CREDS_FILE" | cut -d= -f2)
+[ -n "$DEST" ] && [ -n "$HY2C_OBFS" ] && [ -n "$UUID_REALITY" ] || die "凭据文件缺 REALITY_DEST / HY2C_OBFS_PASSWORD / UUID_REALITY。"
+export UUID_REALITY
 
 # ---------- 1. 生成/复用她的凭据 ----------
 log "1/5 生成或复用女友凭据"
@@ -108,25 +115,34 @@ tags = [o.get("tag") for o in cfg.get("outbounds", [])]
 if "block" not in tags:
     cfg["outbounds"].append({"protocol": "blackhole", "tag": "block"})
 
-# 给 reality-in 加她的 client（已有则跳过）
+# 给 reality-in 加她的 client（已有则跳过），并给机主的 client 标 email=me
+# （email 只是服务器端标签，机主客户端链接/YAML 完全不用改）
 for ib in cfg["inbounds"]:
     if ib.get("tag") == "reality-in":
         clients = ib["settings"].setdefault("clients", [])
         if not any(c.get("email") == "gf" for c in clients):
             clients.append({"id": gf_uuid, "flow": "xtls-rprx-vision", "email": "gf"})
+        for c in clients:
+            if c.get("id") == os.environ["UUID_REALITY"] and not c.get("email"):
+                c["email"] = "me"
         break
 else:
     raise SystemExit("找不到 reality-in 入站")
 
-# 她的拦截规则放最前面（删掉旧的 gf 规则防叠加）
-rules = [r for r in cfg.get("routing", {}).get("rules", []) if r.get("user") != ["gf"]]
+# 拦截规则放最前面（删掉旧的 gf/me 规则防叠加）
+rules = [r for r in cfg.get("routing", {}).get("rules", [])
+         if r.get("user") not in (["gf"], ["me"])]
 gf_rules = [
     {"type": "field", "user": ["gf"], "protocol": ["bittorrent"], "outboundTag": "block"},
-    {"type": "field", "user": ["gf"], "port": "25", "outboundTag": "block"},
+    {"type": "field", "user": ["gf"], "port": "25,3333,4444,5555,7777,8333,14444", "outboundTag": "block"},
     {"type": "field", "user": ["gf"],
      "domain": ["domain:" + d for d in ai_domains], "outboundTag": "block"},
 ]
-cfg["routing"]["rules"] = gf_rules + rules
+me_rules = [
+    {"type": "field", "user": ["me"], "protocol": ["bittorrent"], "outboundTag": "block"},
+    {"type": "field", "user": ["me"], "port": "25,3333,4444,5555,7777,8333,14444", "outboundTag": "block"},
+]
+cfg["routing"]["rules"] = gf_rules + me_rules + rules
 
 json.dump(cfg, open(path, "w"), indent=2, ensure_ascii=False)
 print("xray config updated")
@@ -180,17 +196,23 @@ cfg["inbounds"].append({
     "masquerade": {"type": "proxy", "url": "https://" + dest, "rewrite_host": True},
 })
 
-# 她的拦截规则放最前面（删掉旧的 hy2-gf 规则防叠加）
+# 拦截规则放最前面（删掉旧的 hy2-gf / hy2-in 规则防叠加）
 route = cfg.setdefault("route", {})
-old = [r for r in route.get("rules", []) if r.get("inbound") != ["hy2-gf"]]
+old = [r for r in route.get("rules", [])
+       if r.get("inbound") not in (["hy2-gf"], ["hy2-in"])]
 gf_rules = [
     {"inbound": ["hy2-gf"], "protocol": ["bittorrent"], "action": "reject"},
     {"inbound": ["hy2-gf"], "port": mining_ports, "action": "reject"},
     {"inbound": ["hy2-gf"], "domain_suffix": ai_suffixes, "action": "reject"},
 ]
+me_rules = [
+    {"inbound": ["hy2-in"], "protocol": ["bittorrent"], "action": "reject"},
+    {"inbound": ["hy2-in"], "port": mining_ports, "action": "reject"},
+]
 if rulesets:
     gf_rules.append({"inbound": ["hy2-gf"], "rule_set": rulesets, "action": "reject"})
-route["rules"] = gf_rules + old
+    me_rules.append({"inbound": ["hy2-in"], "rule_set": rulesets, "action": "reject"})
+route["rules"] = gf_rules + me_rules + old
 
 # 规则集声明（只声明下载成功的）
 rs = [r for r in route.get("rule_set", []) if r.get("tag") not in ("malware", "phishing")]
@@ -245,6 +267,8 @@ echo " 她能用的线：REALITY(443, 新 UUID) + HY2-Chain(UDP ${GF_HY2_PORT})"
 echo " 已拦截（仅她的流量）：Claude/Gemini 域名、BT 协议、25 与挖矿端口"
 echo " 恶意/钓鱼域名集：${RULESETS_OK:-未启用（下载失败）}"
 echo " 她的 DNS：AdGuard 过滤解析（拦恶意域名）"
+echo " 机主防护：BT、25/挖矿端口已挡（两条线）；恶意/钓鱼域名集覆盖链式线；"
+echo " 不挡 AI 站，DNS 仍 1.1.1.1；机主客户端 YAML/链接不用改。"
 echo " 提醒：安全组也要放行入站 UDP ${GF_HY2_PORT}（Muse 那边在同步加）。"
 echo " 撤销方法：删 /root/gf-credentials.txt 后重跑 chain.sh + hy2chain.sh，"
 echo " 或让 Muse 出一个撤销脚本。"
