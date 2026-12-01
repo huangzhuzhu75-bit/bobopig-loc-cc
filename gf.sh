@@ -13,12 +13,11 @@
 #   3. 25 端口 + 常见挖矿池端口 —— 防她设备中毒后拿出口发垃圾邮件/挖矿
 #   4. 恶意软件/钓鱼域名集（SagerNet 维护，下载成功才启用）—— 她设备回连
 #      木马服务器时直接断掉，既保护她也保护出口 IP
-#   5. 她的 DNS 走 AdGuard 过滤解析（拦恶意域名），机主仍走 1.1.1.1
+#   5. 她的 DNS 走 AdGuard 过滤解析（拦恶意域名），机主解析路径不变
 #
-# 机主本人同样加防护（2026-12-01 用户确认，他也要挡 BT）：
-#   BT 协议、25/挖矿端口、恶意/钓鱼域名集（仅链式线，REALITY 线只加
-#   BT+端口）；不挡任何 AI 站，DNS 保持 1.1.1.1 不过滤。全部改动都在
-#   服务器端，机主的客户端 YAML / 链接不需要改。
+# 机主本人的线路完全不动（2026-12-01 用户决定先不改他的）：不给他加
+# 任何规则、不动他的账号；sing-box 的 DNS final 设为 local（系统解析，
+# 等同原行为），只有她的 DNS 走过滤解析。
 #
 # 安全设计：改配置前先备份；Xray / sing-box 校验不过自动回滚，不影响现有
 # 三条线。凭据只存服务器 /root/gf-credentials.txt（600），脚本可重复运行
@@ -115,21 +114,17 @@ tags = [o.get("tag") for o in cfg.get("outbounds", [])]
 if "block" not in tags:
     cfg["outbounds"].append({"protocol": "blackhole", "tag": "block"})
 
-# 给 reality-in 加她的 client（已有则跳过），并给机主的 client 标 email=me
-# （email 只是服务器端标签，机主客户端链接/YAML 完全不用改）
+# 给 reality-in 加她的 client（已有则跳过）；机主的 client 一个字不动
 for ib in cfg["inbounds"]:
     if ib.get("tag") == "reality-in":
         clients = ib["settings"].setdefault("clients", [])
         if not any(c.get("email") == "gf" for c in clients):
             clients.append({"id": gf_uuid, "flow": "xtls-rprx-vision", "email": "gf"})
-        for c in clients:
-            if c.get("id") == os.environ["UUID_REALITY"] and not c.get("email"):
-                c["email"] = "me"
         break
 else:
     raise SystemExit("找不到 reality-in 入站")
 
-# 拦截规则放最前面（删掉旧的 gf/me 规则防叠加）
+# 她的拦截规则放最前面（删掉旧的 gf 规则防叠加；顺手清掉 v4.1 短暂加过的 me 规则）
 rules = [r for r in cfg.get("routing", {}).get("rules", [])
          if r.get("user") not in (["gf"], ["me"])]
 gf_rules = [
@@ -138,11 +133,7 @@ gf_rules = [
     {"type": "field", "user": ["gf"],
      "domain": ["domain:" + d for d in ai_domains], "outboundTag": "block"},
 ]
-me_rules = [
-    {"type": "field", "user": ["me"], "protocol": ["bittorrent"], "outboundTag": "block"},
-    {"type": "field", "user": ["me"], "port": "25,3333,4444,5555,7777,8333,14444", "outboundTag": "block"},
-]
-cfg["routing"]["rules"] = gf_rules + me_rules + rules
+cfg["routing"]["rules"] = gf_rules + rules
 
 json.dump(cfg, open(path, "w"), indent=2, ensure_ascii=False)
 print("xray config updated")
@@ -205,14 +196,9 @@ gf_rules = [
     {"inbound": ["hy2-gf"], "port": mining_ports, "action": "reject"},
     {"inbound": ["hy2-gf"], "domain_suffix": ai_suffixes, "action": "reject"},
 ]
-me_rules = [
-    {"inbound": ["hy2-in"], "protocol": ["bittorrent"], "action": "reject"},
-    {"inbound": ["hy2-in"], "port": mining_ports, "action": "reject"},
-]
 if rulesets:
     gf_rules.append({"inbound": ["hy2-gf"], "rule_set": rulesets, "action": "reject"})
-    me_rules.append({"inbound": ["hy2-in"], "rule_set": rulesets, "action": "reject"})
-route["rules"] = gf_rules + me_rules + old
+route["rules"] = gf_rules + old
 
 # 规则集声明（只声明下载成功的）
 rs = [r for r in route.get("rule_set", []) if r.get("tag") not in ("malware", "phishing")]
@@ -224,16 +210,16 @@ if rs:
 elif "rule_set" in route:
     del route["rule_set"]
 
-# DNS：她的走 AdGuard 过滤解析，机主仍走 1.1.1.1，都经链式出口出去
+# DNS：只有她的走 AdGuard 过滤解析；final=local（系统解析）保持机主原行为
 cfg["dns"] = {
     "servers": [
         {"type": "https", "tag": "filtering", "server": "94.140.14.14", "detour": "chain-out"},
-        {"type": "https", "tag": "default", "server": "1.1.1.1", "detour": "chain-out"},
+        {"type": "local", "tag": "local"},
     ],
     "rules": [
         {"inbound": ["hy2-gf"], "action": "route", "server": "filtering"},
     ],
-    "final": "default",
+    "final": "local",
 }
 
 json.dump(cfg, open(path, "w"), indent=2, ensure_ascii=False)
@@ -267,8 +253,7 @@ echo " 她能用的线：REALITY(443, 新 UUID) + HY2-Chain(UDP ${GF_HY2_PORT})"
 echo " 已拦截（仅她的流量）：Claude/Gemini 域名、BT 协议、25 与挖矿端口"
 echo " 恶意/钓鱼域名集：${RULESETS_OK:-未启用（下载失败）}"
 echo " 她的 DNS：AdGuard 过滤解析（拦恶意域名）"
-echo " 机主防护：BT、25/挖矿端口已挡（两条线）；恶意/钓鱼域名集覆盖链式线；"
-echo " 不挡 AI 站，DNS 仍 1.1.1.1；机主客户端 YAML/链接不用改。"
+echo " 机主的线路：未做任何改动（账号、规则、DNS 解析路径都保持原样）。"
 echo " 提醒：安全组也要放行入站 UDP ${GF_HY2_PORT}（Muse 那边在同步加）。"
 echo " 撤销方法：删 /root/gf-credentials.txt 后重跑 chain.sh + hy2chain.sh，"
 echo " 或让 Muse 出一个撤销脚本。"
