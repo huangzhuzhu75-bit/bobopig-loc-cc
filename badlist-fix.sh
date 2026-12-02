@@ -5,8 +5,9 @@
 # 背景：gf.sh 里 SagerNet 的 geosite-malware/phishing.srs 地址 404（官方没
 # 发布这两个分类），所以恶意/钓鱼域名集当时没装上，其余拦截都已生效。
 #
-# 本补丁改用 abuse.ch 的 URLhaus 恶意域名名单（专门收录分发木马/勒索软件
-# 的域名，瑞士 abuse.ch 维护）：在服务器本地把名单编成 sing-box 规则集
+# 本补丁改用 URLhaus 恶意域名名单（abuse.ch 维护、malware-filter 项目
+# 每 12 小时镜像更新的纯域名版；官方 hostfile 地址已下线 410）：在服务
+# 器本地把名单编成 sing-box 规则集
 # badlist.srs，给 hy2-gf（女友）和 hy2-in（机主）两条链式线都加上拦截。
 # 她的 DNS 本来就走 AdGuard 过滤解析，钓鱼域名在解析层另有覆盖。
 #
@@ -18,7 +19,7 @@ set -u
 
 SB_CONFIG="/etc/sing-box/config.json"
 SB_RULES_DIR="/etc/sing-box/rules"
-LIST_URL="https://urlhaus.abuse.ch/downloads/hostfile/"
+LIST_URL="https://malware-filter.gitlab.io/malware-filter/urlhaus-filter-domains.txt"
 TS="$(date +%Y%m%d%H%M%S)"
 
 log() { echo -e "\n\033[1;36m==> $*\033[0m"; }
@@ -48,9 +49,14 @@ with open(tmpd + "/hostfile.txt", encoding="utf-8", errors="ignore") as f:
             continue
         parts = line.split()
         if len(parts) >= 2 and parts[0] in ("127.0.0.1", "0.0.0.0"):
-            d = parts[1].strip().lower()
-            if d and d not in ("localhost",) and "." in d and re.match(r"^[a-z0-9._-]+$", d):
-                domains.add(d)
+            d = parts[1]
+        elif len(parts) == 1:
+            d = parts[0]
+        else:
+            continue
+        d = d.strip().lower().rstrip(".")
+        if d and d not in ("localhost",) and "." in d and re.match(r"^[a-z0-9._-]+$", d):
+            domains.add(d)
 domains = sorted(domains)
 if len(domains) < 100:
     raise SystemExit("名单域名数异常（%d），放弃" % len(domains))
@@ -103,7 +109,7 @@ rm -rf "$TMPD"
 echo "======================================================================"
 echo " 恶意域名规则集补丁完成"
 echo "======================================================================"
-echo " 名单来源：abuse.ch URLhaus（hostfile），已编译为本地规则集"
+echo " 名单来源：URLhaus 恶意域名（malware-filter 镜像，约 1.9 万条），已编译为本地规则集"
 echo " 生效范围：女友 hy2-gf + 机主 hy2-in（链式线）"
 echo " 其余拦截（Claude/Gemini、BT、25/挖矿端口）此前已生效，不受影响"
 echo " 名单更新：重跑本脚本即可拉最新名单"
