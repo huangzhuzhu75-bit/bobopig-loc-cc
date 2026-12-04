@@ -9,7 +9,8 @@
 # - 蓝屏/重启后规则依然生效（防火墙规则是持久化的，开机就先生效）。
 # 前提：浏览器的「安全 DNS / DoH」保持关闭（你已关），否则浏览器会绕过
 # fake-ip 直接连真实 IP，那时会被本规则误伤（连不上，而不是泄漏）。
-# 范围：只锁 Claude 桌面端 + 检测到的浏览器。Tailscale 和其他软件不受影响。
+# 范围：只锁 Claude 桌面端 + 检测到的浏览器 + Orca 及其跑的 agent 本体
+# （Claude Code / Codex 命令行）。Tailscale 和其他软件不受影响。
 # 关闭：运行 killswitch-disable.ps1 即可全部删除。
 # ============================================================================
 
@@ -44,7 +45,10 @@ $Candidates = @(
 @{ Name = "Chrome"; Paths = @("C:\Program Files\Google\Chrome\Application\chrome.exe", "C:\Program Files (x86)\Google\Chrome\Application\chrome.exe", "$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe")},
 @{ Name = "Edge"; Paths = @("C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", "C:\Program Files\Microsoft\Edge\Application\msedge.exe")},
 @{ Name = "Firefox"; Paths = @("C:\Program Files\Mozilla Firefox\firefox.exe", "C:\Program Files (x86)\Mozilla Firefox\firefox.exe")},
-@{ Name = "Brave"; Paths = @("C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe")}
+@{ Name = "Brave"; Paths = @("C:\Program Files\BraveSoftware\Brave-Browser\Application\brave.exe", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\Application\brave.exe")},
+@{ Name = "Orca"; Paths = @("$env:LOCALAPPDATA\Programs\Orca\Orca.exe", "$env:LOCALAPPDATA\Programs\orca\Orca.exe", "$env:LOCALAPPDATA\Orca\Orca.exe", "C:\Program Files\Orca\Orca.exe")},
+@{ Name = "ClaudeCode"; Paths = @("$env:USERPROFILE\.local\bin\claude.exe")},
+@{ Name = "Codex"; Paths = @("$env:USERPROFILE\.local\bin\codex.exe", "$env:APPDATA\npm\codex.exe")}
 )
 
 # 幂等：先清掉旧的同组规则
